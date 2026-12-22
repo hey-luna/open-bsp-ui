@@ -31,8 +31,6 @@ import {
   isTemplateMessageContent,
 } from "@/utils/dataMessageDisplay";
 import { useTemplates } from "@/queries/useTemplates";
-import { isClosedFilter } from "@/stores/uiSlice";
-import { formatClosedDuration } from "@/utils/closedWindow";
 
 function mediaPreview(t: (content: string) => ReactNode, message?: MessageRow) {
   let mediaIcon = null;
@@ -168,15 +166,6 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
   // Select a boolean so only the previously/newly active items re-render on
   // conversation switch (selecting the id string re-renders every list item).
   const active = useBoundStore((state) => state.ui.activeConvId === itemId);
-  const showClosedDuration = useBoundStore((state) =>
-    isClosedFilter(state.ui.filter),
-  );
-  const lastIncomingAt = useBoundStore((state) =>
-    state.chat.lastIncomingAt.has(itemId)
-      ? state.chat.lastIncomingAt.get(itemId)
-      : undefined,
-  );
-
   const conversation = useBoundStore((state) =>
     state.chat.conversations.get(itemId),
   );
@@ -364,18 +353,6 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
     tick.diff(mostRecent?.timestamp, "hours", true),
   );
 
-  const closedDurationLabel = (() => {
-    if (!showClosedDuration) return null;
-    const duration = formatClosedDuration(
-      lastIncomingAt,
-      tick,
-      currentLanguage,
-    );
-    if (!duration) return t("Sin mensaje del contacto");
-    // es: "Cerrada hace 3 días" / en: "Closed 3 days ago"
-    return t("Cerrada {{time}}").replace("{{time}}", duration);
-  })();
-
   return (
     conversation && (
       <ItemActions trigger={["contextMenu"]} itemId={itemId}>
@@ -417,17 +394,13 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
               <div
                 className={
                   "text-[12px] ml-[6px] shrink-0 text-right" +
-                  (closedDurationLabel
-                    ? " text-muted-foreground"
-                    : " capitalize" +
-                      (unread.count
-                        ? ` ${severity.text} font-bold`
-                        : " text-muted-foreground"))
+                  " capitalize" +
+                  (unread.count
+                    ? ` ${severity.text} font-bold`
+                    : " text-muted-foreground")
                 }
               >
-                {closedDurationLabel
-                  ? closedDurationLabel
-                  : preview && formatTime(preview.timestamp)}
+                {preview && formatTime(preview.timestamp)}
               </div>
             </div>
             {/* Lower row */}

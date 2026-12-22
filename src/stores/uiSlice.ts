@@ -1,91 +1,17 @@
 import type { StateCreator } from "zustand";
 import type { User } from "@supabase/supabase-js";
 import type { AppState } from "./useBoundStore";
-import dayjs from "dayjs";
 import type {
   ConversationRow,
   MessageRow,
   TemplateData,
 } from "@/supabase/client";
-import {
-  isClosedAtMostDays,
-  RECENTLY_CLOSED_MAX_DAYS,
-} from "@/utils/closedWindow";
 
 export function isArchived(conv: ConversationRow, msg?: MessageRow) {
   const archivedTimestamp: string | null | undefined = conv.extra?.archived;
 
   return +new Date(archivedTimestamp || 0) > +new Date(msg?.timestamp || 0);
 }
-
-/**
- * True when the contact's last incoming message is still within the 24h CS
- * window. `lastIncomingAt` is the newest known non-reaction incoming timestamp:
- * - `string` — known incoming at that time
- * - `null` — confirmed no incoming exists
- * - `undefined` — not hydrated yet; if the latest list preview is still within
- *   24h we treat the window as open so chats don't sit in "closed" and then
- *   jump to "open" once history loads
- */
-export function isCustomerServiceWindowOpen(
-  lastIncomingAt?: string | null,
-  mostRecentMsg?: MessageRow | null,
-  now: dayjs.Dayjs = dayjs(),
-) {
-  if (typeof lastIncomingAt === "string") {
-    return now.isBefore(dayjs(lastIncomingAt).add(1, "day"));
-  }
-  if (lastIncomingAt === null) {
-    return false;
-  }
-  // Unknown: only treat as closed when even the latest activity is outside 24h.
-  if (!mostRecentMsg) return false;
-  return now.isBefore(dayjs(mostRecentMsg.timestamp).add(1, "day"));
-}
-
-export const Filters = {
-  OPEN_WINDOW: "en ventana",
-  /** Window closed, but for at most 2 days. */
-  RECENTLY_CLOSED: "cerrada 2d",
-  /** Window closed for more than 2 days (or never received a message). */
-  CLOSED_WINDOW: "ventana cerrada",
-} as const;
-
-export type Filters = (typeof Filters)[keyof typeof Filters];
-
-/** Sort mode used on closed-window conversation tabs. */
-export const ClosedListSort = {
-  RECENT: "recent",
-  LONGEST_CLOSED: "closed_longest",
-} as const;
-
-export type ClosedListSort =
-  (typeof ClosedListSort)[keyof typeof ClosedListSort];
-
-export function isClosedFilter(filter: Filters): boolean {
-  return filter === Filters.RECENTLY_CLOSED || filter === Filters.CLOSED_WINDOW;
-}
-
-export const filters: {
-  [key in Filters]: (
-    conv: ConversationRow,
-    msg?: MessageRow,
-    lastIncomingAt?: string | null,
-    now?: dayjs.Dayjs,
-  ) => boolean;
-} = {
-  "en ventana": (conv, msg, lastIncomingAt, now) =>
-    !isArchived(conv, msg) &&
-    isCustomerServiceWindowOpen(lastIncomingAt, msg, now),
-  "cerrada 2d": (conv, msg, lastIncomingAt, now = dayjs()) =>
-    !isArchived(conv, msg) &&
-    !isCustomerServiceWindowOpen(lastIncomingAt, msg, now) &&
-    isClosedAtMostDays(lastIncomingAt, RECENTLY_CLOSED_MAX_DAYS, now),
-  "ventana cerrada": (conv, msg, lastIncomingAt, now = dayjs()) =>
-    !isArchived(conv, msg) &&
-    !isCustomerServiceWindowOpen(lastIncomingAt, msg, now) &&
-    !isClosedAtMostDays(lastIncomingAt, RECENTLY_CLOSED_MAX_DAYS, now),
-} as const;
 
 export type TemplateDraft = {
   template: TemplateData;
@@ -118,9 +44,6 @@ export type UIState = {
   activeConvId: string | null;
   user: User | null;
   sendAsContact: boolean;
-  filter: keyof typeof filters;
-  /** Only applies while viewing the closed-window tab. */
-  closedListSort: ClosedListSort;
   searchPattern: string;
   isLoading: boolean;
   language: Language;
@@ -134,8 +57,6 @@ export type UIActions = {
   setActiveConv: (id: string | null) => void;
   setUser: (user: User | null) => void;
   setSendAsContact: (sendAsContact: boolean) => void;
-  setFilter: (filter: keyof typeof filters) => void;
-  setClosedListSort: (sort: ClosedListSort) => void;
   setSearchPattern: (searchPattern: string) => void;
   setTemplateDraft: (convId: string, draft: TemplateDraft | null) => void;
   setLanguage: (lang: Language) => void;
@@ -160,8 +81,6 @@ export const createUISlice: StateCreator<Partial<AppState>> = (
   activeConvId: null,
   user: null,
   sendAsContact: false,
-  filter: Filters.OPEN_WINDOW as keyof typeof filters,
-  closedListSort: ClosedListSort.RECENT,
   searchPattern: "",
   isLoading: false,
   language: detectDefaultLanguage(),
@@ -199,20 +118,6 @@ export const createUISlice: StateCreator<Partial<AppState>> = (
       ui: {
         ...state.ui,
         sendAsContact,
-      },
-    })),
-  setFilter: (filter: keyof typeof filters) =>
-    set((state) => ({
-      ui: {
-        ...state.ui,
-        filter,
-      },
-    })),
-  setClosedListSort: (closedListSort: ClosedListSort) =>
-    set((state) => ({
-      ui: {
-        ...state.ui,
-        closedListSort,
       },
     })),
   setSearchPattern: (searchPattern: string) =>

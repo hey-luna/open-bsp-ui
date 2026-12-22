@@ -5,6 +5,7 @@ import {
 } from "@/supabase/client";
 import useBoundStore from "@/stores/useBoundStore";
 import { useEffect } from "react";
+import { fetchConversationsByIds } from "@/utils/latestConversations";
 
 export const useRealtimeSubscription = () => {
   const activeOrgId = useBoundStore((state) => state.ui.activeOrgId);
@@ -16,6 +17,23 @@ export const useRealtimeSubscription = () => {
 
   useEffect(() => {
     if (!activeOrgId) return;
+
+    // Conversations outside the loaded list that just got a new message.
+    // Collected briefly so a burst of messages costs one query.
+    const unknownIds = new Set<string>();
+    let timer: number | undefined;
+
+    const loadUnknownConversations = async () => {
+      timer = undefined;
+      const { conversations } = useBoundStore.getState().chat;
+      const ids = [...unknownIds].filter((id) => !conversations.has(id));
+      unknownIds.clear();
+      try {
+        pushConversations(await fetchConversationsByIds(activeOrgId, ids));
+      } catch (err) {
+        console.error(err);
+      }
+    };
 
     const filter = `organization_id=eq.${activeOrgId}`;
 
@@ -52,6 +70,17 @@ export const useRealtimeSubscription = () => {
 
           const message = payload.new as MessageRow;
 
+          if (
+            !useBoundStore
+              .getState()
+              .chat.conversations.has(message.conversation_id)
+          ) {
+            // Status updates of chats that are not loaded are irrelevant here.
+            if (payload.eventType !== "INSERT") return;
+            unknownIds.add(message.conversation_id);
+            timer ??= window.setTimeout(loadUnknownConversations, 1000);
+          }
+
           pushMessages([message]);
 
           //updateMessagesCache([message]);
@@ -62,6 +91,7 @@ export const useRealtimeSubscription = () => {
 
     // Cleanup subscription on unmount
     return () => {
+      window.clearTimeout(timer);
       channel.unsubscribe();
     };
   }, [activeOrgId]);

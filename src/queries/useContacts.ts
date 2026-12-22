@@ -36,6 +36,7 @@ export function useContactByAddress(
         .throwOnError(),
     enabled: !!userId && !!orgId && !!service && !!address,
     select: (data) => data.data.contact,
+    staleTime: 5 * 60_000, // one lookup per visible chat, not per mount
     experimental_prefetchInRender: true,
   });
 }

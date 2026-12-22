@@ -3,11 +3,18 @@ import { supabase } from "@/supabase/client";
 import type { ConversationRow } from "@/supabase/client";
 import useBoundStore from "@/stores/useBoundStore";
 import { fetchLatestConversationMessages } from "@/utils/IdbUtils";
-import { digitsOnly, sanitizeIlikeTerm } from "@/utils/conversationSearch";
+import {
+  isPhoneQuery,
+  MIN_PHONE_DIGITS,
+  phoneSearchDigits,
+  sanitizeIlikeTerm,
+} from "@/utils/conversationSearch";
+import { isIncludedIn } from "@/utils/FormatUtils";
+import { fetchConversationsByIds } from "@/utils/latestConversations";
 
-const SEARCH_LIMIT = 50;
-const PREVIEW_FETCH_CAP = 30;
-const DEBOUNCE_MS = 250;
+const SEARCH_LIMIT = 20;
+const MIN_NAME_CHARS = 2;
+const DEBOUNCE_MS = 400;
 
 async function safeSelect<T>(
   fn: () => PromiseLike<{ data: T[] | null }>,
@@ -22,8 +29,8 @@ async function safeSelect<T>(
 }
 
 /**
- * When the user searches the chat list, hydrate matching conversations that
- * are not in the current init_data window (name / phone / contact name).
+ * The chat list only holds the latest conversations; any other one is loaded
+ * from the server when the user searches (partial phone / name / nickname).
  */
 export function useConversationSearch(pattern: string) {
   const orgId = useBoundStore((state) => state.ui.activeOrgId);
@@ -32,9 +39,11 @@ export function useConversationSearch(pattern: string) {
     const query = pattern.trim();
     if (!orgId || !query) return;
 
-    const term = sanitizeIlikeTerm(query);
-    const digits = digitsOnly(query);
-    if (!term && digits.length < 3) return;
+    const byPhone = isPhoneQuery(query);
+    const term = byPhone ? "" : sanitizeIlikeTerm(query);
+    const digits = phoneSearchDigits(query);
+    const hasDigits = digits.length >= MIN_PHONE_DIGITS;
+    if (!hasDigits && term.length < MIN_NAME_CHARS) return;
 
     let cancelled = false;
     const timer = window.setTimeout(() => {
@@ -50,7 +59,7 @@ export function useConversationSearch(pattern: string) {
             .from("conversations")
             .select()
             .eq("organization_id", orgId!);
-          if (term && digits.length >= 3) {
+          if (term && hasDigits) {
             req = req.or(
               `name.ilike.%${term}%,contact_address.ilike.%${digits}%`,
             );
@@ -59,9 +68,22 @@ export function useConversationSearch(pattern: string) {
           } else {
             req = req.ilike("contact_address", `%${digits}%`);
           }
-          return req.limit(SEARCH_LIMIT).throwOnError();
+          return req
+            .order("updated_at", { ascending: false })
+            .limit(SEARCH_LIMIT)
+            .throwOnError();
         });
         for (const conv of convRows) convsById.set(conv.id, conv);
+
+        // Nicknames only exist in this browser, so match them here.
+        const aliases = useBoundStore.getState().ui.conversationAliases || {};
+        const aliasIds = Object.keys(aliases)
+          .filter((id) => isIncludedIn(query, aliases[id]))
+          .slice(0, SEARCH_LIMIT);
+        const aliasConvs = await safeSelect(async () => ({
+          data: await fetchConversationsByIds(orgId!, aliasIds),
+        }));
+        for (const conv of aliasConvs) convsById.set(conv.id, conv);
 
         if (term) {
           const [namedContacts, namedByExtra, namedByUsername] =
@@ -136,7 +158,7 @@ export function useConversationSearch(pattern: string) {
         const messages = useBoundStore.getState().chat.messages;
         const missingPreview = matched
           .filter((conv) => !messages.get(conv.id)?.size)
-          .slice(0, PREVIEW_FETCH_CAP);
+          .slice(0, SEARCH_LIMIT);
 
         const previews = await Promise.all(
           missingPreview.map((conv) =>
