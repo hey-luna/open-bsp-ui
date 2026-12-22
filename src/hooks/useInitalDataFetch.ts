@@ -1,85 +1,57 @@
 import { supabase } from "@/supabase/client";
 import useBoundStore from "@/stores/useBoundStore";
-import { useEffect, useRef } from "react";
-import {
-  applyInitBootstrapPage,
-  fetchInitDataPage,
-} from "@/utils/initDataUtils";
+import { useEffect } from "react";
+import { loadLatestConversations } from "@/utils/latestConversations";
+
+/** Ignore quick tab switches: realtime covers them. */
+const MIN_HIDDEN_MS = 30_000;
+const MISSED_MESSAGES_LIMIT = 200;
+
+/** Messages the open chat may have missed while the tab was hidden. */
+async function loadMissedMessages(conversationId: string, since: Date) {
+  const { data } = await supabase
+    .from("messages")
+    .select()
+    .eq("conversation_id", conversationId)
+    .gt("updated_at", since.toISOString())
+    .order("timestamp", { ascending: false })
+    .limit(MISSED_MESSAGES_LIMIT)
+    .throwOnError();
+
+  useBoundStore.getState().chat.pushMessages(data);
+}
 
 export const useInitialDataFetch = () => {
   const activeOrgId = useBoundStore((state) => state.ui.activeOrgId);
 
-  const lastVisibleAt = useRef<Date | null>(null);
-
-  const pushConversations = useBoundStore(
-    (state) => state.chat.pushConversations,
-  );
-  const pushMessages = useBoundStore((state) => state.chat.pushMessages);
-
-  const PHASE1_LIMIT = 200;
-
-  // App init: windowed fetch via RPC (timestamp-based), returns convs + msgs
-  const initData = async () => {
-    if (!activeOrgId) return;
-
-    const page = await fetchInitDataPage(activeOrgId, {
-      limit: PHASE1_LIMIT,
-      perConversation: 10,
-    });
-    applyInitBootstrapPage(page);
-  };
-
-  // Tab-visibility recovery: flat queries (updated_at-based)
-  const loadConvs = async (since: Date) => {
-    if (!activeOrgId) return;
-    const { data: conversations } = await supabase
-      .from("conversations")
-      .select()
-      .eq("organization_id", activeOrgId)
-      .gt("updated_at", since.toISOString())
-      .order("updated_at", { ascending: false })
-      .limit(999)
-      .throwOnError();
-
-    pushConversations(conversations);
-  };
-
-  const loadMsgs = async (since: Date) => {
-    if (!activeOrgId) return;
-    const { data: messages } = await supabase
-      .from("messages")
-      .select()
-      .eq("organization_id", activeOrgId)
-      .gt("updated_at", since.toISOString())
-      .order("updated_at", { ascending: false })
-      .limit(999)
-      .throwOnError();
-
-    pushMessages(messages);
-  };
-
   useEffect(() => {
-    initData();
+    if (!activeOrgId) return;
 
-    lastVisibleAt.current = new Date();
-  }, [activeOrgId]);
+    loadLatestConversations(activeOrgId).catch(console.error);
 
-  useEffect(() => {
+    let hiddenAt: Date | null =
+      document.visibilityState === "hidden" ? new Date() : null;
+
     const handleVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
-        lastVisibleAt.current = new Date();
-      } else if (
-        document.visibilityState === "visible" &&
-        lastVisibleAt.current
-      ) {
-        loadConvs(lastVisibleAt.current);
-        loadMsgs(lastVisibleAt.current);
+        hiddenAt = new Date();
+        return;
+      }
+
+      const since = hiddenAt;
+      hiddenAt = null;
+      if (!since || Date.now() - since.getTime() < MIN_HIDDEN_MS) return;
+
+      loadLatestConversations(activeOrgId).catch(console.error);
+
+      const { activeConvId } = useBoundStore.getState().ui;
+      if (activeConvId) {
+        loadMissedMessages(activeConvId, since).catch(console.error);
       }
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () =>
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [activeOrgId]);
 };

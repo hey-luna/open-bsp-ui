@@ -59,6 +59,7 @@ function addAddressRow(
 export function useConversationContactIndex(
   orgId: string | null,
   conversations: Map<string, ConversationRow>,
+  enabled: boolean,
 ) {
   const queryClient = useQueryClient();
 
@@ -88,7 +89,7 @@ export function useConversationContactIndex(
       }
       return rows;
     },
-    enabled: !!orgId && addresses.length > 0,
+    enabled: enabled && !!orgId && addresses.length > 0,
     staleTime: 60_000,
   });
 
