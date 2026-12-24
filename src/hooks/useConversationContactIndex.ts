@@ -1,5 +1,9 @@
 import { useMemo } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { supabase } from "@/supabase/client";
 import type { ContactAddressExtra, ConversationRow } from "@/supabase/client";
 import { queryKeys } from "@/queries/queryKeys";
@@ -52,6 +56,51 @@ function addAddressRow(
   mergeInfo(into, `${row.service}:${row.address}`, info);
 }
 
+const PAGE = 200;
+const FRESH_MS = 60_000;
+
+/**
+ * Recent lookups by `orgId:address`, also those still running. The address list
+ * changes with every new conversation, and only the new addresses need a read.
+ */
+const lookups = new Map<string, { at: number; page: Promise<AddressRow[]> }>();
+
+async function fetchPage(orgId: string, addresses: string[]) {
+  const { data } = await supabase
+    .from("contacts_addresses")
+    .select("address, service, extra, contact:contacts(name)")
+    .eq("organization_id", orgId)
+    .in("address", addresses)
+    .throwOnError();
+  return (data ?? []) as AddressRow[];
+}
+
+async function fetchAddressRows(orgId: string, addresses: string[]) {
+  const now = Date.now();
+  const key = (address: string) => `${orgId}:${address}`;
+  const missing = addresses.filter((address) => {
+    const known = lookups.get(key(address));
+    return !known || now - known.at > FRESH_MS;
+  });
+
+  for (let i = 0; i < missing.length; i += PAGE) {
+    const chunk = missing.slice(i, i + PAGE);
+    const entry = { at: now, page: fetchPage(orgId, chunk) };
+    for (const address of chunk) lookups.set(key(address), entry);
+    entry.page.catch(() => {
+      for (const address of chunk) {
+        if (lookups.get(key(address)) === entry) lookups.delete(key(address));
+      }
+    });
+  }
+
+  const pages = new Set(addresses.map((a) => lookups.get(key(a))!.page));
+  const wanted = new Set(addresses);
+  return (await Promise.all(pages))
+    .flat()
+    .filter((row) => wanted.has(row.address));
+}
+
 /**
  * Names as shown in the chat list: contact name / WhatsApp-IG display name /
  * username, keyed by address and by `service:address`.
@@ -74,23 +123,11 @@ export function useConversationContactIndex(
 
   const { data: fetched } = useQuery({
     queryKey: queryKeys.contacts.conversationSearchIndex(orgId, addresses),
-    queryFn: async () => {
-      const PAGE = 200;
-      const rows: AddressRow[] = [];
-      for (let i = 0; i < addresses.length; i += PAGE) {
-        const chunk = addresses.slice(i, i + PAGE);
-        const { data } = await supabase
-          .from("contacts_addresses")
-          .select("address, service, extra, contact:contacts(name)")
-          .eq("organization_id", orgId!)
-          .in("address", chunk)
-          .throwOnError();
-        rows.push(...((data ?? []) as AddressRow[]));
-      }
-      return rows;
-    },
+    queryFn: () => fetchAddressRows(orgId!, addresses),
     enabled: enabled && !!orgId && addresses.length > 0,
-    staleTime: 60_000,
+    staleTime: FRESH_MS,
+    // Keep the names on screen while a new conversation is looked up.
+    placeholderData: keepPreviousData,
   });
 
   return useMemo(() => {
